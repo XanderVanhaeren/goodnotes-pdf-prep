@@ -4,6 +4,7 @@ import {
   Check,
   Download,
   LoaderCircle,
+  Plus,
   RotateCcw,
   Upload,
   X,
@@ -21,6 +22,22 @@ import {
 
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import {
+  DEFAULT_CONFIG,
+  MAX_CUSTOM_COLORS,
+  MAX_PRESETS,
+  MAX_PRESET_NAME_LENGTH,
+  loadOnboardingSeen,
+  loadSavedConfig,
+  loadSavedCustomColors,
+  loadSavedPresets,
+  normalizeHex,
+  sanitizePresetName,
+  saveConfig,
+  saveCustomColors,
+  saveOnboardingSeen,
+  savePresets,
+} from "./storage";
 import "./styles.css";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
@@ -68,8 +85,6 @@ const copyArrayBuffer = (arrayBuffer) => arrayBuffer.slice(0);
 /* -------------------------------------------------------------------------- */
 /*                       Paper color & thickness presets                      */
 /* -------------------------------------------------------------------------- */
-
-const DEFAULT_BACKGROUND_COLOR = "#F1F1F1";
 
 const BACKGROUND_PRESETS = [
   { id: "soft-white", label: "Soft white", hex: "#F1F1F1" },
@@ -136,24 +151,6 @@ const THICKNESS_OPTIONS = [
     previewDotPx: 2.5,
   },
 ];
-
-const normalizeHex = (value = "") => {
-  const cleaned = String(value).trim().replace(/^#/, "");
-
-  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
-    return `#${cleaned
-        .split("")
-        .map((channel) => channel + channel)
-        .join("")
-        .toUpperCase()}`;
-  }
-
-  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
-    return `#${cleaned.toUpperCase()}`;
-  }
-
-  return null;
-};
 
 const hexToRgb255 = (hex) => {
   const normalized = normalizeHex(hex) ?? "#000000";
@@ -925,16 +922,27 @@ function Segmented({ label, options, value, onChange, disabled = false }) {
 function ColorSelector({
                          label,
                          presets,
+                         customColors = [],
                          value,
                          onChange,
+                         onAddCustomColor,
+                         onRemoveCustomColor,
+                         maxCustomColors = MAX_CUSTOM_COLORS,
                          disabled = false,
                          customLabel = "Custom color",
                          hint = "",
                        }) {
   const normalizedValue = normalizeHex(value) ?? "#000000";
-  const isCustom = !presets.some(
-      (preset) => preset.hex.toUpperCase() === normalizedValue,
+  const presetHexes = new Set(presets.map((preset) => preset.hex.toUpperCase()));
+  const visibleCustomColors = customColors.filter(
+      (hex) => !presetHexes.has(hex.toUpperCase()),
   );
+
+  const isPreset = presetHexes.has(normalizedValue);
+  const isSavedCustom = visibleCustomColors.includes(normalizedValue);
+  const isUnsavedCustom = !isPreset && !isSavedCustom;
+  const paletteFull = customColors.length >= maxCustomColors;
+  const canSave = !disabled && isUnsavedCustom && !paletteFull;
 
   return (
       <div className="control-row">
@@ -967,31 +975,454 @@ function ColorSelector({
                   />
               );
             })}
+
+            {visibleCustomColors.length > 0 && (
+                <>
+                  <span
+                      className="color-swatches__divider"
+                      aria-hidden="true"
+                  />
+
+                  {visibleCustomColors.map((hex) => {
+                    const isActive = hex === normalizedValue;
+
+                    return (
+                        <span key={hex} className="color-swatch-item">
+                          <button
+                              type="button"
+                              className={`color-swatch ${isActive ? "is-active" : ""}`}
+                              style={{ "--swatch": hex }}
+                              disabled={disabled}
+                              aria-label={`Saved color ${hex}`}
+                              aria-pressed={isActive}
+                              title={`Saved · ${hex}`}
+                              onClick={() => onChange(hex)}
+                          />
+                          {onRemoveCustomColor && !disabled ? (
+                              <button
+                                  type="button"
+                                  className="color-swatch__remove"
+                                  aria-label={`Remove saved color ${hex}`}
+                                  title={`Remove ${hex}`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    onRemoveCustomColor(hex);
+                                  }}
+                              >
+                                <X size={8} strokeWidth={3} />
+                              </button>
+                          ) : null}
+                        </span>
+                    );
+                  })}
+                </>
+            )}
           </div>
 
-          <label
-              className={`color-custom ${isCustom ? "is-active" : ""} ${
-                  disabled ? "is-disabled" : ""
-              }`}
-              title={`${customLabel} · ${normalizedValue}`}
-          >
-            <input
-                type="color"
-                className="color-custom__input"
-                value={normalizedValue}
-                disabled={disabled}
-                aria-label={customLabel}
-                onChange={(event) => onChange(event.target.value)}
-            />
-            <span
-                className="color-custom__dot"
-                style={{ "--swatch": normalizedValue }}
-                aria-hidden="true"
-            />
-            <span className="color-custom__hex">{normalizedValue}</span>
-          </label>
+          <div className="color-controls">
+            <label
+                className={`color-custom ${isUnsavedCustom ? "is-active" : ""} ${
+                    disabled ? "is-disabled" : ""
+                }`}
+                title={`${customLabel} · ${normalizedValue}`}
+            >
+              <input
+                  type="color"
+                  className="color-custom__input"
+                  value={normalizedValue}
+                  disabled={disabled}
+                  aria-label={customLabel}
+                  onChange={(event) => onChange(event.target.value)}
+              />
+              <span
+                  className="color-custom__dot"
+                  style={{ "--swatch": normalizedValue }}
+                  aria-hidden="true"
+              />
+              <span className="color-custom__hex">{normalizedValue}</span>
+            </label>
+
+            {onAddCustomColor && onRemoveCustomColor ? (
+                isSavedCustom ? (
+                    <button
+                        type="button"
+                        className="color-action-btn"
+                        disabled={disabled}
+                        aria-label={`Remove saved color ${normalizedValue}`}
+                        title={`Remove ${normalizedValue} from saved colors`}
+                        onClick={() => onRemoveCustomColor(normalizedValue)}
+                    >
+                      <X size={11} strokeWidth={2.5} />
+                    </button>
+                ) : (
+                    <button
+                        type="button"
+                        className={`color-action-btn ${canSave ? "is-ready" : ""}`}
+                        disabled={!canSave}
+                        aria-label={`Save custom color ${normalizedValue}`}
+                        title={
+                          paletteFull
+                              ? `Maximum ${maxCustomColors} saved colors reached`
+                              : isUnsavedCustom
+                                  ? `Save ${normalizedValue} for next time`
+                                  : "Pick a custom color to save"
+                        }
+                        onClick={() => onAddCustomColor(normalizedValue)}
+                    >
+                      <Plus size={12} strokeWidth={2.25} />
+                    </button>
+                )
+            ) : null}
+          </div>
         </div>
       </div>
+  );
+}
+
+const ONBOARDING_STEPS = [
+  {
+    tileId: "source",
+    stepLabel: "01 / source",
+    title: "Drop or pick any PDF",
+    body: "Start by dropping a lecture deck or textbook here. Processing runs 100% in your browser — files never leave your device.",
+  },
+  {
+    tileId: "layout",
+    stepLabel: "02 / layout",
+    title: "Shape margins, colors & presets",
+    body: "Adjust writing margins (% of page), paper style, spacing, weight, and colors. Click + next to a custom color to keep it, or save a named preset to reuse a full setup in one click.",
+  },
+  {
+    tileId: "preview",
+    stepLabel: "03 / preview",
+    title: "Check the live preview",
+    body: "Every margin, pattern, and color change updates here in real time while your original PDF pages stay sharp vector graphics.",
+  },
+  {
+    tileId: "outline",
+    stepLabel: "04 / outline",
+    title: "Review chapter bookmarks",
+    body: "Auto-detect numbered headings (1.1, 2.3, Hoofdstuk 6) or keep the PDF’s existing outline. Edit titles, nesting levels, or toggle entries before export.",
+  },
+  {
+    tileId: "export",
+    stepLabel: "05 / export",
+    title: "Build & download for Goodnotes",
+    body: "Click Create Goodnotes PDF to export. Your last configuration, saved presets, and custom colors are stored in cookies for next time.",
+  },
+];
+
+const layoutsEqual = (left, right) =>
+    left.leftMargin === right.leftMargin &&
+    left.rightMargin === right.rightMargin &&
+    left.topMargin === right.topMargin &&
+    left.bottomMargin === right.bottomMargin &&
+    left.paperStyle === right.paperStyle &&
+    left.paperSpacing === right.paperSpacing &&
+    left.patternThickness === right.patternThickness &&
+    left.backgroundColor.toUpperCase() ===
+        right.backgroundColor.toUpperCase() &&
+    left.patternColor.toUpperCase() === right.patternColor.toUpperCase() &&
+    left.showBorder === right.showBorder;
+
+const formatPresetSummary = (preset) => {
+  const { config } = preset;
+  const margins = `${config.topMargin}/${config.rightMargin}/${config.bottomMargin}/${config.leftMargin}%`;
+  const paper =
+      config.paperStyle === "blank"
+          ? "blank"
+          : `${config.paperStyle} ${config.paperSpacing}mm · ${config.patternThickness}`;
+
+  return `${preset.name} · ${margins} · ${paper}`;
+};
+
+function PresetSelector({
+                          presets,
+                          activePresetId,
+                          onApply,
+                          onSave,
+                          onRemove,
+                          maxPresets = MAX_PRESETS,
+                        }) {
+  const [isNaming, setIsNaming] = useState(false);
+  const [draftName, setDraftName] = useState("");
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (isNaming) {
+      inputRef.current?.focus();
+    }
+  }, [isNaming]);
+
+  const cleanedName = sanitizePresetName(draftName);
+  const matchingPreset = cleanedName
+      ? presets.find(
+            (preset) =>
+                preset.name.toLowerCase() === cleanedName.toLowerCase(),
+        )
+      : null;
+  const isFull = presets.length >= maxPresets;
+  const canSubmit = Boolean(cleanedName) && (!isFull || Boolean(matchingPreset));
+
+  const startNaming = () => {
+    const activePreset = presets.find((preset) => preset.id === activePresetId);
+    setDraftName(activePreset ? activePreset.name : "");
+    setIsNaming(true);
+  };
+
+  const cancelNaming = () => {
+    setDraftName("");
+    setIsNaming(false);
+  };
+
+  const handleSubmit = (event) => {
+    event.preventDefault();
+
+    if (!canSubmit) {
+      return;
+    }
+
+    onSave(cleanedName);
+    setDraftName("");
+    setIsNaming(false);
+  };
+
+  return (
+      <div className="control-row control-row--top">
+        <span className="control-row__label">
+          presets
+          {presets.length > 0 ? (
+              <small className="control-row__hint">
+                {presets.length}/{maxPresets}
+              </small>
+          ) : null}
+        </span>
+
+        <div className="preset-bar" role="group" aria-label="Saved presets">
+          {isNaming ? (
+              <form className="preset-form" onSubmit={handleSubmit}>
+                <input
+                    ref={inputRef}
+                    type="text"
+                    className="preset-form__input"
+                    value={draftName}
+                    maxLength={MAX_PRESET_NAME_LENGTH}
+                    placeholder="Preset name (e.g. Dark slides)…"
+                    aria-label="Preset name"
+                    onChange={(event) => setDraftName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.stopPropagation();
+                        cancelNaming();
+                      }
+                    }}
+                />
+
+                <button
+                    type="submit"
+                    className={`preset-form__btn ${canSubmit ? "is-ready" : ""}`}
+                    disabled={!canSubmit}
+                    aria-label={
+                      matchingPreset
+                          ? `Update preset ${matchingPreset.name}`
+                          : "Save preset"
+                    }
+                    title={
+                      matchingPreset
+                          ? `Update "${matchingPreset.name}"`
+                          : "Save preset"
+                    }
+                >
+                  <Check size={12} strokeWidth={2.5} />
+                  <span>{matchingPreset ? "update" : "save"}</span>
+                </button>
+
+                <button
+                    type="button"
+                    className="preset-form__cancel"
+                    aria-label="Cancel saving preset"
+                    title="Cancel"
+                    onClick={cancelNaming}
+                >
+                  <X size={12} strokeWidth={2.25} />
+                </button>
+              </form>
+          ) : (
+              <>
+                <div className="preset-list">
+                  {presets.length > 0 ? (
+                      presets.map((preset) => {
+                        const isActive = preset.id === activePresetId;
+
+                        return (
+                            <span
+                                key={preset.id}
+                                className={`preset-chip ${isActive ? "is-active" : ""}`}
+                            >
+                              <button
+                                  type="button"
+                                  className="preset-chip__btn"
+                                  aria-pressed={isActive}
+                                  title={formatPresetSummary(preset)}
+                                  onClick={() => onApply(preset)}
+                              >
+                                <span
+                                    className="preset-chip__swatch"
+                                    style={{
+                                      "--preset-bg":
+                                          preset.config.backgroundColor,
+                                      "--preset-pattern":
+                                          preset.config.patternColor,
+                                    }}
+                                    aria-hidden="true"
+                                />
+                                <span className="preset-chip__name">
+                                  {preset.name}
+                                </span>
+                              </button>
+
+                              <button
+                                  type="button"
+                                  className="preset-chip__remove"
+                                  aria-label={`Delete preset ${preset.name}`}
+                                  title={`Delete "${preset.name}"`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    onRemove(preset.id);
+                                  }}
+                              >
+                                <X size={10} strokeWidth={2.5} />
+                              </button>
+                            </span>
+                        );
+                      })
+                  ) : (
+                      <span className="preset-empty">none saved yet</span>
+                  )}
+                </div>
+
+                <button
+                    type="button"
+                    className="preset-add-btn"
+                    title={
+                      isFull
+                          ? "Save over an existing preset name"
+                          : "Save current layout as a named preset"
+                    }
+                    onClick={startNaming}
+                >
+                  <Plus size={11} strokeWidth={2.4} />
+                  <span>save</span>
+                </button>
+              </>
+          )}
+        </div>
+      </div>
+  );
+}
+
+function OnboardingHints({
+                           stepIndex,
+                           onStepChange,
+                           onDismiss,
+                         }) {
+  const step = ONBOARDING_STEPS[stepIndex];
+
+  if (!step) {
+    return null;
+  }
+
+  const isFirst = stepIndex === 0;
+  const isLast = stepIndex === ONBOARDING_STEPS.length - 1;
+
+  return (
+      <aside
+          className="hint-card"
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby="hint-card-title"
+          aria-describedby="hint-card-body"
+      >
+        <div className="hint-card__head">
+          <span className="hint-card__kicker">
+            quick guide · {String(stepIndex + 1).padStart(2, "0")} /{" "}
+            {String(ONBOARDING_STEPS.length).padStart(2, "0")}
+          </span>
+
+          <button
+              type="button"
+              className="hint-card__close"
+              aria-label="Close guide"
+              title="Close guide (Esc)"
+              onClick={onDismiss}
+          >
+            <X size={13} strokeWidth={2.25} />
+          </button>
+        </div>
+
+        <h3 id="hint-card-title" className="hint-card__title">
+          <span className="hint-card__step">{step.stepLabel}</span>
+          <span>{step.title}</span>
+        </h3>
+
+        <p id="hint-card-body" className="hint-card__body">
+          {step.body}
+        </p>
+
+        <div className="hint-card__foot">
+          <div className="hint-dots" role="tablist" aria-label="Guide steps">
+            {ONBOARDING_STEPS.map((entry, index) => (
+                <button
+                    key={entry.tileId}
+                    type="button"
+                    role="tab"
+                    aria-selected={index === stepIndex}
+                    aria-label={`Step ${index + 1}: ${entry.title}`}
+                    className={`hint-dot ${index === stepIndex ? "is-active" : ""}`}
+                    onClick={() => onStepChange(index)}
+                />
+            ))}
+          </div>
+
+          <div className="hint-card__actions">
+            {isFirst ? (
+                <button
+                    type="button"
+                    className="hint-btn hint-btn--ghost"
+                    onClick={onDismiss}
+                >
+                  skip
+                </button>
+            ) : (
+                <button
+                    type="button"
+                    className="hint-btn hint-btn--ghost"
+                    onClick={() => onStepChange(stepIndex - 1)}
+                >
+                  ← back
+                </button>
+            )}
+
+            {isLast ? (
+                <button
+                    type="button"
+                    className="hint-btn hint-btn--primary"
+                    onClick={onDismiss}
+                >
+                  got it
+                </button>
+            ) : (
+                <button
+                    type="button"
+                    className="hint-btn hint-btn--primary"
+                    onClick={() => onStepChange(stepIndex + 1)}
+                >
+                  next →
+                </button>
+            )}
+          </div>
+        </div>
+      </aside>
   );
 }
 
@@ -1169,27 +1600,42 @@ function OutlineEditor({ headings, setHeadings }) {
 export default function App() {
   const fileInputRef = useRef(null);
 
+  const [initialConfig] = useState(() => loadSavedConfig());
+  const [initialCustomColors] = useState(() => loadSavedCustomColors());
+  const [savedPresets, setSavedPresets] = useState(() => loadSavedPresets());
+  const [hintStep, setHintStep] = useState(() =>
+      loadOnboardingSeen() ? null : 0,
+  );
+  const didMountHintsRef = useRef(false);
+
   const [sourceFile, setSourceFile] = useState(null);
   const [sourceBytes, setSourceBytes] = useState(null);
   const [pageCount, setPageCount] = useState(0);
 
-  const [leftMargin, setLeftMargin] = useState(10);
-  const [rightMargin, setRightMargin] = useState(40);
-  const [topMargin, setTopMargin] = useState(10);
-  const [bottomMargin, setBottomMargin] = useState(10);
+  const [leftMargin, setLeftMargin] = useState(initialConfig.leftMargin);
+  const [rightMargin, setRightMargin] = useState(initialConfig.rightMargin);
+  const [topMargin, setTopMargin] = useState(initialConfig.topMargin);
+  const [bottomMargin, setBottomMargin] = useState(initialConfig.bottomMargin);
 
-  const [paperStyle, setPaperStyle] = useState("grid");
-  const [paperSpacing, setPaperSpacing] = useState("5");
-  const [patternThickness, setPatternThickness] = useState("regular");
+  const [paperStyle, setPaperStyle] = useState(initialConfig.paperStyle);
+  const [paperSpacing, setPaperSpacing] = useState(initialConfig.paperSpacing);
+  const [patternThickness, setPatternThickness] = useState(
+      initialConfig.patternThickness,
+  );
   const [backgroundColor, setBackgroundColor] = useState(
-      DEFAULT_BACKGROUND_COLOR,
+      initialConfig.backgroundColor,
   );
-  const [patternColor, setPatternColor] = useState(
-      LIGHT_PATTERN_PRESETS[0].hex,
-  );
-  const [showBorder, setShowBorder] = useState(false);
+  const [patternColor, setPatternColor] = useState(initialConfig.patternColor);
+  const [showBorder, setShowBorder] = useState(initialConfig.showBorder);
 
-  const [outlineMode, setOutlineMode] = useState("detect");
+  const [customBackgroundColors, setCustomBackgroundColors] = useState(
+      initialCustomColors.background,
+  );
+  const [customPatternColors, setCustomPatternColors] = useState(
+      initialCustomColors.pattern,
+  );
+
+  const [outlineMode, setOutlineMode] = useState(initialConfig.outlineMode);
   const [headings, setHeadings] = useState([]);
 
   const [dragging, setDragging] = useState(false);
@@ -1201,6 +1647,102 @@ export default function App() {
 
   const [resultUrl, setResultUrl] = useState("");
   const [resultName, setResultName] = useState("");
+
+  useEffect(() => {
+    saveConfig({
+      leftMargin,
+      rightMargin,
+      topMargin,
+      bottomMargin,
+      paperStyle,
+      paperSpacing,
+      patternThickness,
+      backgroundColor,
+      patternColor,
+      showBorder,
+      outlineMode,
+    });
+  }, [
+    leftMargin,
+    rightMargin,
+    topMargin,
+    bottomMargin,
+    paperStyle,
+    paperSpacing,
+    patternThickness,
+    backgroundColor,
+    patternColor,
+    showBorder,
+    outlineMode,
+  ]);
+
+  useEffect(() => {
+    saveCustomColors({
+      background: customBackgroundColors,
+      pattern: customPatternColors,
+    });
+  }, [customBackgroundColors, customPatternColors]);
+
+  useEffect(() => {
+    savePresets(savedPresets);
+  }, [savedPresets]);
+
+  useEffect(() => {
+    if (hintStep === null) {
+      return undefined;
+    }
+
+    if (didMountHintsRef.current) {
+      const targetStep = ONBOARDING_STEPS[hintStep];
+      const targetElement = targetStep
+          ? document.getElementById(`tile-${targetStep.tileId}`)
+          : null;
+
+      targetElement?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    } else {
+      didMountHintsRef.current = true;
+    }
+
+    const handleKeyDown = (event) => {
+      const tagName = event.target?.tagName?.toLowerCase();
+
+      if (
+          tagName === "input" ||
+          tagName === "textarea" ||
+          tagName === "select"
+      ) {
+        return;
+      }
+
+      if (event.key === "Escape") {
+        setHintStep(null);
+        saveOnboardingSeen(true);
+      } else if (event.key === "ArrowRight") {
+        setHintStep((current) => {
+          if (current === null) {
+            return null;
+          }
+
+          if (current >= ONBOARDING_STEPS.length - 1) {
+            saveOnboardingSeen(true);
+            return null;
+          }
+
+          return current + 1;
+        });
+      } else if (event.key === "ArrowLeft") {
+        setHintStep((current) =>
+            current !== null && current > 0 ? current - 1 : current,
+        );
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [hintStep]);
 
   useEffect(() => {
     return () => {
@@ -1380,6 +1922,215 @@ export default function App() {
   const handleThicknessChange = (nextThickness) => {
     setPatternThickness(nextThickness);
     clearResult();
+  };
+
+  const handleAddCustomBackgroundColor = (hex) => {
+    const normalized = normalizeHex(hex);
+
+    if (!normalized) {
+      return;
+    }
+
+    const isBuiltIn = BACKGROUND_PRESETS.some(
+        (preset) => preset.hex.toUpperCase() === normalized,
+    );
+
+    if (isBuiltIn) {
+      return;
+    }
+
+    setCustomBackgroundColors((current) => {
+      if (
+          current.includes(normalized) ||
+          current.length >= MAX_CUSTOM_COLORS
+      ) {
+        return current;
+      }
+
+      return [...current, normalized];
+    });
+  };
+
+  const handleRemoveCustomBackgroundColor = (hex) => {
+    const normalized = normalizeHex(hex);
+
+    if (!normalized) {
+      return;
+    }
+
+    setCustomBackgroundColors((current) =>
+        current.filter((entry) => entry !== normalized),
+    );
+  };
+
+  const handleAddCustomPatternColor = (hex) => {
+    const normalized = normalizeHex(hex);
+
+    if (!normalized) {
+      return;
+    }
+
+    const isBuiltIn = activePatternPresets.some(
+        (preset) => preset.hex.toUpperCase() === normalized,
+    );
+
+    if (isBuiltIn) {
+      return;
+    }
+
+    setCustomPatternColors((current) => {
+      if (
+          current.includes(normalized) ||
+          current.length >= MAX_CUSTOM_COLORS
+      ) {
+        return current;
+      }
+
+      return [...current, normalized];
+    });
+  };
+
+  const handleRemoveCustomPatternColor = (hex) => {
+    const normalized = normalizeHex(hex);
+
+    if (!normalized) {
+      return;
+    }
+
+    setCustomPatternColors((current) =>
+        current.filter((entry) => entry !== normalized),
+    );
+  };
+
+  const hasCustomLayout =
+      leftMargin !== DEFAULT_CONFIG.leftMargin ||
+      rightMargin !== DEFAULT_CONFIG.rightMargin ||
+      topMargin !== DEFAULT_CONFIG.topMargin ||
+      bottomMargin !== DEFAULT_CONFIG.bottomMargin ||
+      paperStyle !== DEFAULT_CONFIG.paperStyle ||
+      paperSpacing !== DEFAULT_CONFIG.paperSpacing ||
+      patternThickness !== DEFAULT_CONFIG.patternThickness ||
+      backgroundColor !== DEFAULT_CONFIG.backgroundColor ||
+      patternColor !== DEFAULT_CONFIG.patternColor ||
+      showBorder !== DEFAULT_CONFIG.showBorder;
+
+  const resetLayoutConfig = () => {
+    setLeftMargin(DEFAULT_CONFIG.leftMargin);
+    setRightMargin(DEFAULT_CONFIG.rightMargin);
+    setTopMargin(DEFAULT_CONFIG.topMargin);
+    setBottomMargin(DEFAULT_CONFIG.bottomMargin);
+    setPaperStyle(DEFAULT_CONFIG.paperStyle);
+    setPaperSpacing(DEFAULT_CONFIG.paperSpacing);
+    setPatternThickness(DEFAULT_CONFIG.patternThickness);
+    setBackgroundColor(DEFAULT_CONFIG.backgroundColor);
+    setPatternColor(DEFAULT_CONFIG.patternColor);
+    setShowBorder(DEFAULT_CONFIG.showBorder);
+    clearResult();
+  };
+
+  const currentLayoutConfig = useMemo(
+      () => ({
+        leftMargin,
+        rightMargin,
+        topMargin,
+        bottomMargin,
+        paperStyle,
+        paperSpacing,
+        patternThickness,
+        backgroundColor,
+        patternColor,
+        showBorder,
+      }),
+      [
+        leftMargin,
+        rightMargin,
+        topMargin,
+        bottomMargin,
+        paperStyle,
+        paperSpacing,
+        patternThickness,
+        backgroundColor,
+        patternColor,
+        showBorder,
+      ],
+  );
+
+  const activePresetId = useMemo(
+      () =>
+          savedPresets.find((preset) =>
+              layoutsEqual(preset.config, currentLayoutConfig),
+          )?.id ?? null,
+      [currentLayoutConfig, savedPresets],
+  );
+
+  const handleSavePreset = (rawName) => {
+    const name = sanitizePresetName(rawName);
+
+    if (!name) {
+      return;
+    }
+
+    setSavedPresets((current) => {
+      const existingIndex = current.findIndex(
+          (preset) => preset.name.toLowerCase() === name.toLowerCase(),
+      );
+
+      if (existingIndex >= 0) {
+        return current.map((preset, index) =>
+            index === existingIndex
+                ? { ...preset, name, config: { ...currentLayoutConfig } }
+                : preset,
+        );
+      }
+
+      if (current.length >= MAX_PRESETS) {
+        return current;
+      }
+
+      const id = `preset-${Date.now().toString(36)}-${Math.random()
+          .toString(36)
+          .slice(2, 6)}`;
+
+      return [...current, { id, name, config: { ...currentLayoutConfig } }];
+    });
+  };
+
+  const handleApplyPreset = (preset) => {
+    if (!preset?.config) {
+      return;
+    }
+
+    const { config } = preset;
+    setLeftMargin(config.leftMargin);
+    setRightMargin(config.rightMargin);
+    setTopMargin(config.topMargin);
+    setBottomMargin(config.bottomMargin);
+    setPaperStyle(config.paperStyle);
+    setPaperSpacing(config.paperSpacing);
+    setPatternThickness(config.patternThickness);
+    setBackgroundColor(config.backgroundColor);
+    setPatternColor(config.patternColor);
+    setShowBorder(config.showBorder);
+    clearResult();
+  };
+
+  const handleRemovePreset = (presetId) => {
+    setSavedPresets((current) =>
+        current.filter((preset) => preset.id !== presetId),
+    );
+  };
+
+  const activeHintTileId =
+      hintStep !== null ? ONBOARDING_STEPS[hintStep]?.tileId ?? null : null;
+
+  const dismissHints = () => {
+    setHintStep(null);
+    saveOnboardingSeen(true);
+  };
+
+  const openHints = () => {
+    didMountHintsRef.current = true;
+    setHintStep(0);
   };
 
   const resetFile = () => {
@@ -2082,6 +2833,14 @@ export default function App() {
               Source on GitHub
             </a>
 
+            <button
+                type="button"
+                className="text-link"
+                onClick={openHints}
+            >
+              Quick guide
+            </button>
+
             <p className="app-privacy">
               Runs in your browser.
               <br />
@@ -2094,7 +2853,9 @@ export default function App() {
           {/* 01 / source ------------------------------------------------ */}
           <section
               id="tile-source"
-              className="tile tile--source"
+              className={`tile tile--source ${
+                  activeHintTileId === "source" ? "is-hint-target" : ""
+              }`}
               aria-labelledby="tile-source-title"
           >
             <TileHead id="tile-source-title" label="01 / source">
@@ -2168,12 +2929,33 @@ export default function App() {
           {/* 02 / layout ------------------------------------------------ */}
           <section
               id="tile-layout"
-              className="tile tile--layout"
+              className={`tile tile--layout ${
+                  activeHintTileId === "layout" ? "is-hint-target" : ""
+              }`}
               aria-labelledby="tile-layout-title"
           >
             <TileHead id="tile-layout-title" label="02 / layout">
-              % of page
+              <span className="tile-head__actions">
+                {hasCustomLayout ? (
+                    <button
+                        type="button"
+                        className="text-link tile-head__reset"
+                        onClick={resetLayoutConfig}
+                    >
+                      reset
+                    </button>
+                ) : null}
+                <span>% of page</span>
+              </span>
             </TileHead>
+
+            <PresetSelector
+                presets={savedPresets}
+                activePresetId={activePresetId}
+                onApply={handleApplyPreset}
+                onSave={handleSavePreset}
+                onRemove={handleRemovePreset}
+            />
 
             <div className="margin-grid">
               <MarginField
@@ -2236,8 +3018,11 @@ export default function App() {
             <ColorSelector
                 label="page bg"
                 presets={BACKGROUND_PRESETS}
+                customColors={customBackgroundColors}
                 value={backgroundColor}
                 onChange={handleBackgroundColorChange}
+                onAddCustomColor={handleAddCustomBackgroundColor}
+                onRemoveCustomColor={handleRemoveCustomBackgroundColor}
                 customLabel="Custom background color"
             />
 
@@ -2245,8 +3030,11 @@ export default function App() {
                 label={paperStyle === "blank" ? "pattern" : paperStyle}
                 hint={darkBackground ? "dark bg" : "light bg"}
                 presets={activePatternPresets}
+                customColors={customPatternColors}
                 value={patternColor}
                 onChange={handlePatternColorChange}
+                onAddCustomColor={handleAddCustomPatternColor}
+                onRemoveCustomColor={handleRemoveCustomPatternColor}
                 disabled={paperStyle === "blank"}
                 customLabel={`Custom ${paperStyle === "blank" ? "pattern" : paperStyle} color`}
             />
@@ -2262,7 +3050,9 @@ export default function App() {
           {/* 03 / preview ----------------------------------------------- */}
           <section
               id="tile-preview"
-              className="tile tile--preview"
+              className={`tile tile--preview ${
+                  activeHintTileId === "preview" ? "is-hint-target" : ""
+              }`}
               aria-labelledby="tile-preview-title"
           >
             <TileHead id="tile-preview-title" label="03 / preview">
@@ -2317,7 +3107,9 @@ export default function App() {
           {/* 04 / outline ----------------------------------------------- */}
           <section
               id="tile-outline"
-              className="tile tile--outline"
+              className={`tile tile--outline ${
+                  activeHintTileId === "outline" ? "is-hint-target" : ""
+              }`}
               aria-labelledby="tile-outline-title"
           >
             <TileHead id="tile-outline-title" label="04 / outline">
@@ -2374,7 +3166,9 @@ export default function App() {
           {/* 05 / export ------------------------------------------------ */}
           <section
               id="tile-export"
-              className="tile tile--export"
+              className={`tile tile--export ${
+                  activeHintTileId === "export" ? "is-hint-target" : ""
+              }`}
               aria-labelledby="tile-export-title"
           >
             <TileHead id="tile-export-title" label="05 / export">
@@ -2454,6 +3248,14 @@ export default function App() {
             </p>
           </section>
         </main>
+
+        {hintStep !== null ? (
+            <OnboardingHints
+                stepIndex={hintStep}
+                onStepChange={setHintStep}
+                onDismiss={dismissHints}
+            />
+        ) : null}
       </div>
   );
 }
